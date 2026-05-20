@@ -1,0 +1,739 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Ultimate Battle Royale - Custom Map Edition</title>
+<style>
+  html,body{height:100%;margin:0;background:#0b0b0b;overflow:hidden;font-family:system-ui,Segoe UI,Roboto,Helvetica,Arial}
+  #root{width:100%;height:100%;position:relative;touch-action:none}
+  canvas{display:block}
+  /* HUD */
+  .hud{position:absolute;left:12px;top:12px;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.8);z-index:20}
+  .hud .row{margin-bottom:6px}
+  #mini{position:absolute;right:12px;top:12px;width:140px;height:140px;border-radius:8px;background:rgba(0,0,0,.45);z-index:20;padding:6px;color:#fff;font-size:12px}
+  #controls{position:absolute;left:50%;transform:translateX(-50%);bottom:10px;display:flex;gap:8px;z-index:40}
+  .btn{background:rgba(255,255,255,.07);color:white;padding:10px;border-radius:10px;min-width:44px;text-align:center;font-size:13px;user-select:none}
+  #leftStick{position:absolute;left:12px;bottom:12px;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.04);z-index:40;touch-action:none}
+  #rightStick{position:absolute;right:12px;bottom:12px;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.04);z-index:40;touch-action:none}
+  /* fullscreen overlay menus */
+  .menu{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,rgba(0,0,0,.6),rgba(0,0,0,.8));z-index:60}
+  .panel{background:#111;color:#fff;padding:18px;border-radius:10px;min-width:260px;text-align:center}
+  .muted{opacity:.8;font-size:13px}
+  #fps{position:absolute;left:12px;bottom:12px;color:#fff;z-index:30;font-size:12px}
+</style>
+
+<!-- Import map (Three.js from esm.sh to run in browser without bundler) -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://esm.sh/three@0.155.0",
+    "three/examples/jsm/controls/OrbitControls": "https://esm.sh/three@0.155.0/examples/jsm/controls/OrbitControls",
+    "three/examples/jsm/loaders/GLTFLoader": "https://esm.sh/three@0.155.0/examples/jsm/loaders/GLTFLoader"
+  }
+}
+</script>
+</head>
+<body>
+<div id="root">
+  <div id="hud" class="hud">
+    <div class="row">Alive: <span id="aliveCount">--</span></div>
+    <div class="row">Zone: <span id="zoneText">--</span></div>
+    <div class="row">Kills: <span id="kills">0</span></div>
+  </div>
+  <div id="mini">Mini-map</div>
+
+  <div id="leftStick"></div>
+  <div id="rightStick"></div>
+
+  <div id="controls">
+    <div class="btn" id="btnFire">Fire</div>
+    <div class="btn" id="btnAim">Aim</div>
+    <div class="btn" id="btnJump">Jump</div>
+    <div class="btn" id="btnCrouch">Crouch</div>
+    <div class="btn" id="btnSprint">Sprint</div>
+    <div class="btn" id="btnReload">Reload</div>
+    <div class="btn" id="btnInventory">Inventory</div>
+  </div>
+
+  <div id="menu" class="menu">
+    <div class="panel">
+      <h2>Battle Royale Prototype</h2>
+      <div class="muted">PUBG-inspired, low-poly, mobile-optimized prototype</div>
+      <div style="height:12px"></div>
+      <button id="startBtn" class="btn">Start Match</button>
+      <div style="height:8px"></div>
+      <button id="spectateBtn" class="btn">Start Spectator</button>
+    </div>
+  </div>
+
+  <div id="fps">FPS: --</div>
+  <div id="crosshair" style="
+    position:absolute;
+    left:50%;
+    top:50%;
+    transform:translate(-50%,-50%);
+    color:white;
+    font-size:28px;
+    z-index:50;
+    pointer-events:none;
+  ">+</div>
+
+</div>
+
+<script type="module">
+// Single-file prototype of a PUBG-like battle royale using Three.js.
+// Notes: This is a compact, optimized prototype demonstrating core systems.
+// It's intentionally simplified to fit in one file and to run on weak mobile devices.
+
+// Imports
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader";
+
+// Basic app state
+const ROOT = document.getElementById('root');
+const MENU = document.getElementById('menu');
+const START = document.getElementById('startBtn');
+const SPECTATE = document.getElementById('spectateBtn');
+const HUD = document.getElementById('hud');
+const ALIVE = document.getElementById('aliveCount');
+const ZONE_TXT = document.getElementById('zoneText');
+const KILLS = document.getElementById('kills');
+const FPS_EL = document.getElementById('fps');
+
+let scene, camera, renderer, clock;
+let player, bots = [], pickups = [], vehicles = [];
+let zone = { center: new THREE.Vector2(0,0), radius: 4000, targetRadius: 4000, stage:0, shrinkTimer:0 };
+let match = { started:false, alive:0, kills:0, time:0 };
+let controlsEnabled = false;
+let mobileInput = { left: {x:0,y:0}, right: {x:0,y:0}, aiming:false, firing:false };
+
+// Map size and LOD settings (low poly)
+const MAP_SIZE = 6000; // 6 km (scaled)
+const BOT_COUNT = 55; // simplified 100 -> 40 for performance on low-end phones
+const PICKUP_COUNT = 260;
+const VEHICLE_COUNT = 16;
+
+// Simple random helper
+const rng = (min,max)=>Math.random()*(max-min)+min;
+
+// Initialize when user presses start (to satisfy mobile audio/user gesture policies)
+START.addEventListener('click',()=>startMatch(false));
+SPECTATE.addEventListener('click',()=>startMatch(true));
+
+// Build Three.js scene
+function initScene() {
+  // Renderer
+  renderer = new THREE.WebGLRenderer({ antialias:false, powerPreference:'low-power' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.shadowMap.enabled = true;
+  document.getElementById('root').appendChild(renderer.domElement);
+
+  // Scene
+  scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0xbfd1e5, 0.00012);
+
+  // Camera
+  camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 20000);
+  camera.position.set(0,20,40);
+
+  // Lighting (simple low-cost)
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x444455, 0.9);
+  scene.add(hemi);
+  const dir = new THREE.DirectionalLight(0xffffff, 0.6);
+  dir.position.set(100,200,100);
+  dir.castShadow = false;
+  scene.add(dir);
+
+  // Ground (low poly tiling)
+  const groundGeo = new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE, 32,32);
+  groundGeo.rotateX(-Math.PI/2);
+  // Subtle height variation
+  for (let i=0;i<groundGeo.attributes.position.count;i++){
+    const y = (noise2(i*0.13, i*0.07)-0.5)*12; // low amplitude
+    groundGeo.attributes.position.setY(i, y);
+  }
+  groundGeo.computeVertexNormals();
+  const groundMat = new THREE.MeshStandardMaterial({ color:0x6b8a56, flatShading:true });
+  const ground = new THREE.Mesh(groundGeo, groundMat);
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  // Simple water plane (river placeholder)
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE*0.15, 4,4), new THREE.MeshStandardMaterial({color:0x2b6ea3,transparent:true,opacity:0.85}));
+  water.rotation.x = -Math.PI/2;
+  water.position.z = -MAP_SIZE*0.25;
+  scene.add(water);
+  // Custom GLB map loader
+  const loader = new GLTFLoader();
+  loader.load('./map.glb', (gltf) => {
+    const map = gltf.scene;
+
+    // Improve map visuals
+    map.scale.set(18,18,18);
+    map.position.set(0, -2, 0);
+
+    map.traverse((child) => {
+      if (child.isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
+
+    scene.add(map);
+
+    // Better spawn point
+    player.pos.set(0, 30, 0);
+
+    console.log('Map loaded successfully');
+  }, undefined, (err) => {
+    console.error('Failed to load map:', err);
+  });
+
+  // Better sky
+  scene.background = new THREE.Color(0x87ceeb);
+
+  // Improved ambient lighting
+  const ambient = new THREE.AmbientLight(0xffffff, 0.45);
+  scene.add(ambient);
+
+
+  // Low-poly trees (instanced)
+  createVegetation();
+
+  // Spawn simple buildings (boxes) scatter
+  createStructures();
+
+  // Create invisible nav mesh grid for bots (very simplified)
+  buildNavGrid();
+
+  // Player
+  player = createPlayer();
+
+  // Bots
+  for (let i=0;i<BOT_COUNT;i++) bots.push(createBot(i));
+
+  // Pickups
+  for (let i=0;i<PICKUP_COUNT;i++) pickups.push(createPickup());
+
+  // Vehicles
+  for (let i=0;i<VEHICLE_COUNT;i++) vehicles.push(createVehicle());
+
+  // Parachute intro (plane not fully modelled)
+  spawnPlaneAndDrop();
+
+  // Clock
+  clock = new THREE.Clock();
+
+  // Resize
+  window.addEventListener('resize', onResize);
+  onResize();
+
+  // Simple orbit debug control if spectating
+  window.addEventListener('keydown', (e)=>{
+    if (e.key==='`') toggleDebug();
+  });
+
+  // Touch/mobile sticks
+  setupMobileControls();
+
+  // Input HUD buttons
+  setupButtons();
+
+  // Start render loop
+  animate();
+}
+
+// Simple value noise (fast, cheap)
+function noise2(x,y){
+  const s = Math.sin(x*12.9898 + y*78.233) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+// Create vegetation: lots of low-poly cones and boxes, Instanced for perf
+function createVegetation(){
+  const treeCount = 800;
+  const coneGeo = new THREE.ConeGeometry(6,18,6);
+  const coneMat = new THREE.MeshStandardMaterial({color:0x38642a});
+  const trunkGeo = new THREE.CylinderGeometry(1.2,1.2,6);
+  const trunkMat = new THREE.MeshStandardMaterial({color:0x6f442a});
+  // use instancing manually by merging into single mesh (cheap)
+  const treeGroup = new THREE.Group();
+  for (let i=0;i<treeCount;i++){
+    const x = rng(-MAP_SIZE/2, MAP_SIZE/2);
+    const z = rng(-MAP_SIZE/2, MAP_SIZE/2);
+    // avoid dense placement near center spawn for fairness
+    if (Math.hypot(x,z) < 60 && i<100) continue;
+    const t = new THREE.Mesh(trunkGeo, trunkMat);
+    t.position.set(x,3,z);
+    const c = new THREE.Mesh(coneGeo, coneMat);
+    c.position.set(x,12,z);
+    c.scale.setScalar(rng(0.7,1.1));
+    treeGroup.add(t);
+    treeGroup.add(c);
+  }
+  scene.add(treeGroup);
+}
+
+// Create simple blocky buildings scattered
+function createStructures(){
+  const mat = new THREE.MeshStandardMaterial({color:0x8b8b8b});
+  for (let i=0;i<120;i++){
+    const w = Math.round(rng(10,60));
+    const h = Math.round(rng(6,36));
+    const d = Math.round(rng(10,60));
+    const box = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat);
+    const x = rng(-MAP_SIZE/2, MAP_SIZE/2);
+    const z = rng(-MAP_SIZE/2, MAP_SIZE/2);
+    if (Math.hypot(x,z) < 200 && i<30) continue; // keep central area slightly open
+    box.position.set(x, h/2, z);
+    scene.add(box);
+  }
+}
+
+// Very light nav grid for bots: sample points bots can move to
+let navPoints = [];
+function buildNavGrid(){
+  const spacing = 120;
+  for (let x=-MAP_SIZE/2; x<=MAP_SIZE/2; x+=spacing){
+    for (let z=-MAP_SIZE/2; z<=MAP_SIZE/2; z+=spacing){
+      navPoints.push(new THREE.Vector3(x, 0, z));
+    }
+  }
+}
+
+// PLAYER CREATION: very simplified FPS body (capsule)
+function createPlayer(){
+  const p = {
+    id: 'player',
+    pos: new THREE.Vector3(0, 50, 0),
+    vel: new THREE.Vector3(),
+    speed: 0,
+    yaw: 0, pitch:0,
+    health: 100,
+    armor: 0,
+    inventory: { primary:null, secondary:null, ammo: {} },
+    cameraMode: 'first', // or 'third'
+    onGround: false,
+    sprinting: false,
+    crouch: false,
+    prone: false,
+    inVehicle: null
+  };
+  // Simple 3D head marker for third person
+  const geom = new THREE.SphereGeometry(1,6,6);
+  const mat = new THREE.MeshStandardMaterial({color:0xdddddd});
+  p.mesh = new THREE.Mesh(geom, mat);
+  p.mesh.castShadow = true;
+  scene.add(p.mesh);
+  // Attach camera offset
+  return p;
+}
+
+// BOT CREATION: simplified behavioral AI
+function createBot(i){
+  const b = {
+    id: 'bot_' + i,
+    pos: new THREE.Vector3(rng(-MAP_SIZE/2,MAP_SIZE/2), 50, rng(-MAP_SIZE/2,MAP_SIZE/2)),
+    vel: new THREE.Vector3(),
+    health: 100,
+    skill: Math.random(), // 0..1
+    target: null,
+    mesh: null,
+    loot: {},
+    alive: true,
+    inVehicle: null
+  };
+  const geom = new THREE.BoxGeometry(2.5,4.5,2.5);
+  const mat = new THREE.MeshStandardMaterial({color: new THREE.Color().setHSL(Math.random(),0.6,0.5)});
+  b.mesh = new THREE.Mesh(geom, mat);
+  b.mesh.castShadow = true;
+  scene.add(b.mesh);
+  return b;
+}
+
+// Pickup creation: weapons, ammo, meds
+function createPickup(){
+  const types = ['AR','SMG','SNIPER','SHOTGUN','PISTOL','MED','ARMOR','AMMO'];
+  const t = types[Math.floor(rng(0,types.length))];
+  const pos = new THREE.Vector3(rng(-MAP_SIZE/2,MAP_SIZE/2), 3, rng(-MAP_SIZE/2,MAP_SIZE/2));
+  const geom = new THREE.BoxGeometry(2.5,2.5,2.5);
+  const mat = new THREE.MeshStandardMaterial({color:t==='MED'?0xe34a4a: t==='ARMOR'?0x3aa2ff:0xffd24a});
+  const m = new THREE.Mesh(geom, mat);
+  m.position.copy(pos);
+  scene.add(m);
+  return { type:t, pos, mesh:m };
+}
+
+// Vehicle prototype (very simplified)
+function createVehicle(){
+  const pos = new THREE.Vector3(rng(-MAP_SIZE/2,MAP_SIZE/2), 2, rng(-MAP_SIZE/2,MAP_SIZE/2));
+  const geom = new THREE.BoxGeometry(6,2.2,3.2);
+  const mat = new THREE.MeshStandardMaterial({color:0x444444});
+  const m = new THREE.Mesh(geom, mat);
+  m.position.copy(pos);
+  scene.add(m);
+  return { pos, mesh:m, health:100, fuel:100, driver:null, speed:0 };
+}
+
+// Simple spawn plane + parachute drops (visual only, spawns players/bots near where parachute lands)
+function spawnPlaneAndDrop(){
+  // Fly a plane across map edge; spawn players and bots around drop corridor
+  // For prototype: we instantly place player and bots on ground in a cluster with some randomness
+  const spawnRadius = 2200;
+  // Player spawn near center-ish with parachute effect (y high then fall)
+  player.pos.set(rng(-400,400), 800, rng(-400,400));
+  player.mesh.position.copy(player.pos);
+  // Bots spawn scattered far
+  for (let b of bots){
+    b.pos.set(rng(-spawnRadius,spawnRadius), 800 + rng(0,400), rng(-spawnRadius,spawnRadius));
+    b.mesh.position.copy(b.pos);
+  }
+}
+
+// MAIN LOOP
+let lastTime = performance.now();
+let frames=0, fpsTime=0;
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  match.time += dt;
+  updateZone(dt);
+  updatePlayer(dt);
+  updateBots(dt);
+  updatePickups(dt);
+  updateVehicles(dt);
+  updateCamera();
+  renderer.render(scene, camera);
+
+  // HUD & FPS
+  frames++; fpsTime+=dt;
+  if (fpsTime>0.5){
+    FPS_EL.textContent = 'FPS: ' + Math.round(frames / fpsTime);
+    frames=0; fpsTime=0;
+  }
+  ALIVE.textContent = bots.filter(b=>b.alive).length + (player.health>0?1:0);
+  ZONE_TXT.textContent = `r:${Math.round(zone.radius)}m`;
+  KILLS.textContent = match.kills;
+}
+
+// Zone shrink system (blue zone)
+function updateZone(dt){
+  zone.shrinkTimer -= dt;
+  if (zone.shrinkTimer <= 0){
+    zone.stage++;
+    // each stage reduces radius to a target (exponential shrink)
+    zone.targetRadius = Math.max(120, zone.radius * 0.7);
+    zone.shrinkTimer = 18 + zone.stage*8;
+  }
+  // slowly move towards target
+  zone.radius += (zone.targetRadius - zone.radius) * Math.min(dt*0.2, 1);
+  // damage outside zone
+  const p2 = new THREE.Vector2(player.pos.x, player.pos.z);
+  const dist = p2.distanceTo(zone.center);
+  if (dist > zone.radius + 20){
+    player.health -= dt * 6; // damage per second outside
+    if (player.health < 0) player.health = 0;
+  }
+  for (let b of bots){
+    const bp = new THREE.Vector2(b.pos.x, b.pos.z);
+    if (bp.distanceTo(zone.center) > zone.radius + 30 && b.alive){
+      b.health -= dt * (3 + (1-b.skill)*4);
+      if (b.health<=0){ b.alive=false; scene.remove(b.mesh); match.kills++; }
+    }
+  }
+}
+
+// PLAYER UPDATE: movement, input, simple combat
+function updatePlayer(dt){
+  if (!player) return;
+  // position update from mobile/keyboard input
+  const inputVec = new THREE.Vector3(mobileInput.left.x, 0, mobileInput.left.y);
+  // apply sprint
+  const baseSpeed = player.sprinting? 40 : 18;
+  player.vel.x += (inputVec.x * baseSpeed - player.vel.x) * Math.min(10*dt,1);
+  player.vel.z += (inputVec.z * baseSpeed - player.vel.z) * Math.min(10*dt,1);
+  // gravity
+  if (!player.onGround) player.vel.y -= 40*dt;
+  // integrate
+  player.pos.addScaledVector(player.vel, dt);
+  // ground collision (sample height approx)
+  const groundY = sampleHeight(player.pos.x, player.pos.z) + 1.5;
+  if (player.pos.y <= groundY){ player.pos.y = groundY; player.vel.y = 0; player.onGround = true; } else player.onGround = false;
+  player.mesh.position.copy(player.pos);
+
+  // firing: simple hitscan
+  if (mobileInput.firing){
+    // raycast forward from camera
+    // Apply simple spread/recoil: we shoot a ray and damage nearest bot in range
+    shootHitscan(player.pos, camera.getWorldDirection(new THREE.Vector3()), 2000, 8);
+  }
+}
+
+// Bot AI: move toward random nav points, seek and shoot if player in range
+function updateBots(dt){
+  for (let b of bots){
+    if (!b.alive) continue;
+    // simple parachute fall
+    if (b.pos.y > 5) b.pos.y -= 140*dt;
+    // choose target if none
+    if (!b.target || Math.random() < dt*0.2){
+      b.target = navPoints[Math.floor(Math.random()*navPoints.length)].clone();
+      // add jitter
+      b.target.x += rng(-60,60); b.target.z += rng(-60,60);
+    }
+    // move toward target
+    const dir = new THREE.Vector3(b.target.x - b.pos.x, 0, b.target.z - b.pos.z);
+    const d = dir.length();
+    dir.normalize();
+    const speed = 12 + b.skill*30;
+    b.pos.addScaledVector(dir, Math.min(speed*dt, d));
+    // sample ground
+    b.pos.y = sampleHeight(b.pos.x, b.pos.z) + 1.5;
+    b.mesh.position.copy(b.pos);
+
+    // Check if sees player
+    const dist = b.pos.distanceTo(player.pos);
+    if (dist < 220 + b.skill*500){
+      // aim toward player and occasionally shoot
+      if (Math.random() < dt*(1 + b.skill*8)){
+        shootHitscan(b.pos, player.pos.clone().sub(b.pos).normalize(), 1000, 10 - b.skill*6, b);
+      }
+    }
+  }
+}
+
+// Simple hitscan shooting function (shooter can be player or bot)
+function shootHitscan(origin, dir, range=1500, spreadDeg=4, shooter=null){
+  // Limit fire rate: naive per-frame gating using a timestamp on shooter
+  const now = performance.now();
+  if (shooter){
+    shooter.lastShotTime = shooter.lastShotTime || 0;
+    if (now - shooter.lastShotTime < 120) return;
+    shooter.lastShotTime = now;
+  } else {
+    player.lastShotTime = player.lastShotTime || 0;
+    if (now - player.lastShotTime < 120) return;
+    player.lastShotTime = now;
+  }
+  // apply spread
+  const angle = spreadDeg * (Math.PI/180);
+  const spreadX = rng(-angle, angle), spreadY = rng(-angle, angle);
+  const spreadDir = dir.clone().applyAxisAngle(new THREE.Vector3(0,1,0), spreadX).applyAxisAngle(new THREE.Vector3(1,0,0), spreadY);
+
+  // visual tracer (very cheap)
+  const tracerMat = new THREE.LineBasicMaterial({color:0xffee88, transparent:true, opacity:0.9});
+  const end = origin.clone().addScaledVector(spreadDir, range);
+  const g = new THREE.BufferGeometry().setFromPoints([origin.clone(), end]);
+  const line = new THREE.Line(g, tracerMat);
+  scene.add(line);
+  setTimeout(()=>scene.remove(line), 120);
+
+  // damage check: iterate bots and player
+  if (!shooter){ // player shooting bots
+    for (let b of bots){
+      if (!b.alive) continue;
+      const toB = b.pos.clone().sub(origin);
+      const proj = toB.dot(spreadDir);
+      if (proj > 0 && proj < range){
+        const closest = origin.clone().addScaledVector(spreadDir, proj);
+        const distToLine = b.pos.distanceTo(closest);
+        if (distToLine < 5 + (1-b.skill)*4){ // hit radius
+          b.health -= 28 + Math.random()*22;
+          // hit feedback (cheap)
+          if (b.health <= 0){ b.alive=false; scene.remove(b.mesh); match.kills++; }
+          break;
+        }
+      }
+    }
+  } else { // bot shooting player
+    const toP = player.pos.clone().sub(origin);
+    const proj = toP.dot(spreadDir);
+    if (proj>0 && proj<range){
+      const closest = origin.clone().addScaledVector(spreadDir, proj);
+      const d = player.pos.distanceTo(closest);
+      if (d < 4){ player.health -= 10 + (1-shooter.skill)*12; if (player.health<=0) player.health=0; }
+    }
+  }
+}
+
+// Pickup updates (placeholder for respawn)
+function updatePickups(dt){
+  // simple bobbing animation
+  for (let p of pickups){
+    p.mesh.position.y = p.pos.y + Math.sin(match.time*2 + p.pos.x*0.001)*0.6;
+    // player collision
+    if (p.mesh.position.distanceTo(player.pos) < 3.2){
+      // auto pickup: restore small health or assign weapon
+      if (p.type==='MED') player.health = Math.min(100, player.health + 35);
+      if (p.type==='ARMOR') player.armor = Math.min(100, player.armor + 30);
+      scene.remove(p.mesh);
+      pickups.splice(pickups.indexOf(p),1);
+    }
+  }
+}
+
+// Vehicles update (simple physics)
+function updateVehicles(dt){
+  for (let v of vehicles){
+    if (v.driver){
+      // accelerate
+      v.speed = Math.min(v.speed + 20*dt, 80);
+      // move forward
+      const forward = new THREE.Vector3(Math.cos(v.driver.yaw), 0, Math.sin(v.driver.yaw));
+      v.pos.addScaledVector(forward, v.speed*dt);
+      v.fuel -= dt*0.5;
+      v.mesh.position.copy(v.pos);
+    } else {
+      // idle slight bob
+    }
+  }
+}
+
+// Sample height function approximating ground geometry
+function sampleHeight(x,z){
+  // Using a cheap procedural height function to match earlier ground variation
+  const v = (noise2(x*0.001, z*0.001)-0.5)*12;
+  // Add river depression
+  const river = Math.abs(z + MAP_SIZE*0.25) < 200 ? -8 : 0;
+  return v + river;
+}
+
+// Camera update: switch first/third person
+function updateCamera(){
+  if (player.cameraMode === 'first'){
+    // camera attached to player head
+    const head = player.pos.clone().add(new THREE.Vector3(0,1.8,0));
+    // apply look rotation from mobile right stick
+    player.yaw += mobileInput.right.x * 0.08;
+    player.pitch = Math.max(-Math.PI/3, Math.min(Math.PI/3, (player.pitch + mobileInput.right.y * 0.06)));
+    // compute direction
+    const dir = new THREE.Vector3(Math.cos(player.yaw), 0, Math.sin(player.yaw));
+    camera.position.copy(head);
+    const look = head.clone().add(new THREE.Vector3(Math.cos(player.pitch)*Math.cos(player.yaw), Math.sin(player.pitch), Math.cos(player.pitch)*Math.sin(player.yaw)).multiplyScalar(100));
+    camera.lookAt(look);
+  } else {
+    // third person follow
+    player.yaw += mobileInput.right.x * 0.08;
+    player.pitch = Math.max(-Math.PI/6, Math.min(Math.PI/6, (player.pitch + mobileInput.right.y * 0.03)));
+    const offset = new THREE.Vector3(-Math.cos(player.yaw)*20, 8, -Math.sin(player.yaw)*20);
+    camera.position.copy(player.pos.clone().add(offset));
+    camera.lookAt(player.pos.clone().add(new THREE.Vector3(0,3,0)));
+  }
+}
+
+// MOBILE CONTROLS: simple virtual sticks
+function setupMobileControls(){
+  const left = document.getElementById('leftStick');
+  const right = document.getElementById('rightStick');
+  let leftId = null, rightId = null;
+  const leftCenter = {x:60,y:60}, rightCenter={x:60,y:60};
+
+  function startStick(e, which){
+    e.preventDefault();
+    const touch = e.changedTouches ? e.changedTouches[0] : e;
+    if (which==='left') leftId = touch.identifier || 'mouse';
+    if (which==='right') rightId = touch.identifier || 'mouse';
+    moveStick(e, which);
+  }
+  function moveStick(e, which){
+    e.preventDefault();
+    const t = e.changedTouches ? e.changedTouches[0] : e;
+    const el = (which==='left')?left:right;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width/2, cy = rect.top + rect.height/2;
+    const dx = (t.clientX - cx) / (rect.width/2);
+    const dy = (t.clientY - cy) / (rect.height/2);
+    const clamp = (n)=>Math.max(-1,Math.min(1,n));
+    if (which==='left') mobileInput.left = { x: clamp(dx), y: clamp(dy)*-1 };
+    else mobileInput.right = { x: clamp(dx), y: clamp(dy)*-1 };
+  }
+  function endStick(e, which){
+    e.preventDefault();
+    if (which==='left') mobileInput.left = {x:0,y:0};
+    else mobileInput.right = {x:0,y:0};
+  }
+
+  // touch events
+  left.addEventListener('touchstart', (e)=>startStick(e,'left'));
+  left.addEventListener('touchmove', (e)=>moveStick(e,'left'));
+  left.addEventListener('touchend', (e)=>endStick(e,'left'));
+  left.addEventListener('mousedown', (e)=>startStick(e,'left'));
+  left.addEventListener('mousemove', (e)=>{ if (e.buttons) moveStick(e,'left')});
+  left.addEventListener('mouseup', (e)=>endStick(e,'left'));
+
+  right.addEventListener('touchstart', (e)=>startStick(e,'right'));
+  right.addEventListener('touchmove', (e)=>moveStick(e,'right'));
+  right.addEventListener('touchend', (e)=>endStick(e,'right'));
+  right.addEventListener('mousedown', (e)=>startStick(e,'right'));
+  right.addEventListener('mousemove', (e)=>{ if (e.buttons) moveStick(e,'right')});
+  right.addEventListener('mouseup', (e)=>endStick(e,'right'));
+}
+
+// UI buttons wiring
+function setupButtons(){
+  document.getElementById('btnFire').addEventListener('touchstart', ()=> mobileInput.firing=true);
+  document.getElementById('btnFire').addEventListener('touchend', ()=> mobileInput.firing=false);
+  document.getElementById('btnFire').addEventListener('mousedown', ()=> mobileInput.firing=true);
+  document.getElementById('btnFire').addEventListener('mouseup', ()=> mobileInput.firing=false);
+
+  document.getElementById('btnAim').addEventListener('click', ()=> player.cameraMode = player.cameraMode==='first' ? 'third' : 'first');
+  document.getElementById('btnJump').addEventListener('click', ()=>{ if (player.onGround) { player.vel.y = 18; player.onGround=false; }});
+  document.getElementById('btnCrouch').addEventListener('click', ()=> player.crouch = !player.crouch);
+  document.getElementById('btnSprint').addEventListener('touchstart', ()=> player.sprinting=true);
+  document.getElementById('btnSprint').addEventListener('touchend', ()=> player.sprinting=false);
+  document.getElementById('btnSprint').addEventListener('mousedown', ()=> player.sprinting=true);
+  document.getElementById('btnSprint').addEventListener('mouseup', ()=> player.sprinting=false);
+  document.getElementById('btnReload').addEventListener('click', ()=> {/* reload action placeholder */});
+  document.getElementById('btnInventory').addEventListener('click', ()=> alert('Inventory (prototype)'));
+}
+
+// Simple debug toggle
+let debug = false;
+function toggleDebug(){ debug = !debug; scene.fog.density = debug ? 0.00002 : 0.00012; }
+
+// Starts the match or spectator mode
+function startMatch(spectator=false){
+  MENU.style.display = 'none';
+  HUD.style.display = 'block';
+  controlsEnabled = true;
+  // initialize scene if not done
+  if (!scene) initScene();
+  // Place player or spectate
+  if (!spectator) {
+    // place near parachute landing pos set earlier
+    player.pos.y = 300;
+    // minor parachute descent handled in loop; for prototype just drop
+  } else {
+    // spectate: position camera outside and disable player interactions
+    player.health = 0;
+    camera.position.set(0,400,400);
+    camera.lookAt(0,0,0);
+  }
+  match.started = true;
+}
+
+// Basic resize handler
+function onResize(){
+  const w = innerWidth, h = innerHeight;
+  if (camera) { camera.aspect = w/h; camera.updateProjectionMatrix(); }
+  if (renderer) renderer.setSize(w,h);
+}
+
+/* ---------------------------
+   Simplified Features / Notes:
+   - This single-file prototype focuses on core gameplay loops:
+     open map, bots, pickups, shrinking zone, movement, shooting, vehicles stub.
+   - Graphics are low-poly and optimized to run on low-end phones:
+     low-resolution renderer, few lights, no heavy textures or glTF models.
+   - Many requested features (detailed attachments, realistic sound, complex vehicle physics,
+     full inventory UI, parachute physics, advanced AI, water reflections) are intentionally
+     simplified to keep the demo performant and fit inside one file.
+   - The code is organized with modular functions and comments for expansion.
+   --------------------------- */
+
+</script>
+</body>
+</html>
